@@ -826,8 +826,8 @@ server.registerTool(
       }
 
       // --- Checkout depth ---
-      const hasShallowClone = hasPattern(/(?<![\w.-])fetch-depth:\s*['"]?[1-9]\d*['"]?(?=\s|$|[,}])/);
-      const hasFullClone = hasPattern(/(?<![\w.-])fetch-depth:\s*['"]?0['"]?(?=\s|$|[,}])/);
+      const hasShallowClone = hasPattern(/(?<![\w.-])fetch-depth:\s*['"]?0*[1-9]\d*['"]?(?=\s|$|[,}])/);
+      const hasFullClone = hasPattern(/(?<![\w.-])fetch-depth:\s*['"]?0+['"]?(?=\s|$|[,}])/);
       if (hasFullClone) {
         findings.push({
           severity: 'info',

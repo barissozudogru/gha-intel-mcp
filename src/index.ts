@@ -826,9 +826,10 @@ server.registerTool(
       }
 
       // --- Checkout depth ---
+      const hasCheckout = hasPattern(/(?:^|[\s"'])actions\/checkout(?:@|\/)/);
       const hasShallowClone = hasPattern(/(?<![\w.-])fetch-depth:\s*['"]?0*[1-9]\d*['"]?(?=\s|$|[,}])/);
       const hasFullClone = hasPattern(/(?<![\w.-])fetch-depth:\s*['"]?0+['"]?(?=\s|$|[,}])/);
-      if (hasFullClone) {
+      if (hasCheckout && hasFullClone) {
         findings.push({
           severity: 'info',
           category: 'checkout',
@@ -836,13 +837,13 @@ server.registerTool(
           recommendation:
             'Full history is expensive on large repos. Only use it when git history is needed (e.g. semantic-release, conventional commits). Default (fetch-depth: 1) is faster.',
         });
-      } else if (!hasShallowClone) {
+      } else if (hasCheckout && !hasShallowClone) {
         findings.push({
           severity: 'good',
           category: 'checkout',
           message: 'Shallow clone (default fetch-depth: 1) is used, minimising checkout time.',
         });
-      } else {
+      } else if (hasCheckout) {
         findings.push({
           severity: 'good',
           category: 'checkout',

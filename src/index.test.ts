@@ -165,6 +165,11 @@ test('percentile returns zero for a non-finite percentile', () => {
   assert.equal(percentile([1, 2, 3], Number.NaN), 0);
 });
 
+test('percentile returns zero for values outside the 0 to 100 range', () => {
+  assert.equal(percentile([1, 2, 3], -1), 0);
+  assert.equal(percentile([1, 2, 3], 101), 0);
+});
+
 test('percentile ignores non-finite samples', () => {
   assert.equal(percentile([1, Number.NaN, 3], 50), 1);
 });

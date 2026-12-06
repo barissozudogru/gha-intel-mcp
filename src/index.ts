@@ -948,7 +948,9 @@ server.registerTool(
       const hasDockerBuild =
         hasPattern(/(?<![\w-])docker\s+build/i) ||
         hasPattern(/(?<![\w/-])docker\/build-push-action(?:@|\/)/);
-      const hasDockerCache = hasPattern(/(?<![\w-])cache-from\s*:/) || hasPattern(/type=gha/);
+      const hasDockerCache =
+        hasPattern(/(?<![\w-])cache-from\s*:/) ||
+        hasPattern(/(?<![\w-])docker\s+build(?:x\s+build)?\b[^\n]*type=gha/i);
       if (hasDockerBuild && !hasDockerCache) {
         findings.push({
           severity: 'warning',

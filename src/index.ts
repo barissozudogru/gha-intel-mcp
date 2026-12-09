@@ -699,6 +699,7 @@ server.registerTool(
       const hasSetupGo = hasPattern(/(?:^|[\s"'[\],])actions\/setup-go(?:@|\/)/i);
 
       const hasNpmInstall = hasDependencyPattern(/(?<![\w-])npm\s+(?:ci|install)(?=$|[\s;&|])/);
+      const hasPnpmInstall = hasDependencyPattern(/(?<![\w-])pnpm\s+install(?=$|[\s;&|])/);
       const hasYarnInstall =
         hasDependencyPattern(/(?<![\w-])yarn\s+install(?=$|[\s;&|])/) ||
         hasDependencyPattern(/(?<![\w-])yarn\b(?!\s+(?:-v|--version|version|--help|help|install(?=$|[\s;&|_-])))(?=\s|$|[;&|])/);
@@ -706,7 +707,7 @@ server.registerTool(
       const hasCargoFetch = hasDependencyPattern(/(?<![\w-])cargo\s+(?:build|test|fetch)(?=$|[\s;&|])/);
       const hasMavenInstall = hasDependencyPattern(/(?<![\w-])mvn\s+(?:install|package|test)(?=$|[\s;&|])/);
       const hasDependencyInstall =
-        hasNpmInstall || hasYarnInstall || hasPipInstall || hasCargoFetch || hasMavenInstall;
+        hasNpmInstall || hasPnpmInstall || hasYarnInstall || hasPipInstall || hasCargoFetch || hasMavenInstall;
       const hasCaching =
         hasActionsCache ||
         hasSetupNodeCache ||

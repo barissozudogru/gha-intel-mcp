@@ -851,7 +851,16 @@ server.registerTool(
       }
 
       // --- Timeout ---
-      const hasJobTimeout = hasPattern(/(?:^|[\r\n][ \t]*|[,{][ \t]*)["']?timeout-minutes["']?\s*:/m);
+      let stepsIndent: number | null = null;
+      const hasJobTimeout = analysisContent.split('\n').some((line) => {
+        if (line.trim() === '') return false;
+        const indent = line.length - line.trimStart().length;
+        if (stepsIndent !== null && indent <= stepsIndent) stepsIndent = null;
+        const inSteps = stepsIndent !== null;
+        if (/^["']?steps["']?\s*:/.test(line.trim())) stepsIndent = indent;
+        if (inSteps) return false;
+        return /(?:^[ \t]*|[,{][ \t]*)["']?timeout-minutes["']?\s*:/m.test(line);
+      });
       if (!hasJobTimeout) {
         findings.push({
           severity: 'warning',

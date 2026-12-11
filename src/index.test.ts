@@ -2655,6 +2655,18 @@ jobs: {build: {runs-on: ubuntu-24.04, timeout-minutes: 5, steps: []}}
 `,
         expected: /timeout-minutes is configured on at least one job\./,
       },
+      {
+        content: `
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo hello
+        timeout-minutes: 5
+`,
+        expected: /No timeout-minutes is set on any job\./,
+      },
     ];
 
     for (const workflow of workflows) {

@@ -3232,6 +3232,39 @@ jobs:
   }
 });
 
+test('analyze_workflow_config recognizes inline flow mapping push triggers', async () => {
+  const server = createMcpServer();
+  const client = new Client({ name: 'test-client', version: '1.0.0' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  try {
+    const analyze = async (trigger: string) => {
+      const result = await client.callTool({
+        name: 'analyze_workflow_config',
+        arguments: {
+          workflow_content: `\non: ${trigger}\njobs:\n  build:\n    runs-on: ubuntu-24.04\n    steps: []\n`,
+        },
+      });
+      return (result.content as Array<{ type: string; text: string }>)[0].text;
+    };
+
+    assert.match(await analyze('{push: {branches: [main]}}'), /Push trigger has no paths filter\./);
+    assert.match(
+      await analyze('{pull_request: {branches: [main]}, push: {branches: [main]}}'),
+      /Push trigger has no paths filter\./
+    );
+    assert.doesNotMatch(
+      await analyze('{pull_request: {branches: [main]}, push: {paths: [src/**]}}'),
+      /Push trigger has no paths filter\./
+    );
+    assert.doesNotMatch(await analyze('{notpush: {branches: [main]}}'), /Push trigger has no paths filter\./);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
 test('analyze_workflow_config accepts workflows with a UTF-8 BOM', async () => {
   const server = createMcpServer();
   const client = new Client({ name: 'test-client', version: '1.0.0' });

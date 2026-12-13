@@ -851,7 +851,7 @@ server.registerTool(
       }
 
       // --- Timeout ---
-      const hasJobTimeout = hasPattern(/(?:^|[\r\n][ \t]*|[,{][ \t]*)["']?timeout-minutes["']?\s*:/m);
+      const hasJobTimeout = /(?:^|[\r\n][ \t]*|[,{][ \t]*)["']?timeout-minutes["']?\s*:(?!\s*["']?0["']?(?=\s*(?:#.*)?(?:$|[,}\r\n])))/gm.test(analysisContent);
       if (!hasJobTimeout) {
         findings.push({
           severity: 'warning',

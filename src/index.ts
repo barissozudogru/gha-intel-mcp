@@ -636,6 +636,66 @@ function hasNestedTriggerFilter(
   return false;
 }
 
+function hasRootTrigger(lines: string[], trigger: 'push' | 'pull_request', rootIndent: number): boolean {
+  let onIndent: number | null = null;
+  let childIndent: number | null = null;
+
+  for (const line of lines) {
+    const uncommented = stripYamlComment(line);
+    if (uncommented.trim() === '') continue;
+    const indent = uncommented.length - uncommented.trimStart().length;
+    const trimmed = uncommented.trim();
+
+    if (onIndent === null) {
+      if (indent !== rootIndent) continue;
+      const onMatch = trimmed.match(/^["']?on["']?\s*:(.*)$/);
+      if (!onMatch) continue;
+      onIndent = indent;
+      const inline = onMatch[1].trim();
+      if (inline.startsWith('{')) {
+        const entries: string[] = [];
+        let entry = '';
+        let depth = 0;
+        let quote = '';
+        for (const char of inline.slice(1)) {
+          if (quote) {
+            entry += char;
+            if (char === quote) quote = '';
+          } else if (char === '"' || char === "'") {
+            quote = char;
+            entry += char;
+          } else if (char === '{' || char === '[') {
+            depth++;
+            entry += char;
+          } else if (char === '}' || char === ']') {
+            if (depth === 0) {
+              entries.push(entry);
+              break;
+            }
+            depth--;
+            entry += char;
+          } else if (char === ',' && depth === 0) {
+            entries.push(entry);
+            entry = '';
+          } else {
+            entry += char;
+          }
+        }
+        if (entries.some((value) => new RegExp(`^\\s*["']?${trigger}["']?\\s*:`).test(value))) return true;
+      } else if (new RegExp(`(?:^|[\\s,\\[])["']?${trigger}["']?(?=$|[\\s,\\]])`).test(inline)) {
+        return true;
+      }
+      continue;
+    }
+
+    if (indent <= onIndent) break;
+    if (childIndent === null) childIndent = indent;
+    if (indent === childIndent && new RegExp(`^["']?${trigger}["']?\\s*:`).test(trimmed)) return true;
+  }
+
+  return false;
+}
+
 server.registerTool(
   'analyze_workflow_config',
   {
@@ -907,7 +967,7 @@ server.registerTool(
       const hasPushTrigger =
         hasPattern(new RegExp(`^${rootIndentPrefix}["']?on["']?:\\s*\\n\\s+["']?push["']?:`, 'm')) ||
         hasPattern(new RegExp(`^${rootIndentPrefix}["']?on["']?\\s*:\\s+["']?push["']?`, 'm'));
-      const hasPullRequestTrigger = hasPattern(/pull_request:/);
+      const hasPullRequestTrigger = hasRootTrigger(lines, 'pull_request', rootIndent);
       const hasPushPathFilter = hasNestedTriggerFilter(lines, 'push', rootIndent);
 
       if (hasPushTrigger && !hasPushPathFilter) {

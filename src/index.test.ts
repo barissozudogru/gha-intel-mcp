@@ -3397,6 +3397,33 @@ jobs:
   }
 });
 
+test('analyze_workflow_config ignores pull_request keys outside root triggers', async () => {
+  const server = createMcpServer();
+  const client = new Client({ name: 'test-client', version: '1.0.0' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  try {
+    const result = await client.callTool({
+      name: 'analyze_workflow_config',
+      arguments: { workflow_content: `on: push\njobs:\n  build:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: example/action@v1\n        with:\n          pull_request: false\n` },
+    });
+    const text = (result.content as Array<{ type: string; text: string }>)[0].text;
+    assert.doesNotMatch(text, /Workflow triggers on both push and pull_request events\./);
+
+    const nestedEventResult = await client.callTool({
+      name: 'analyze_workflow_config',
+      arguments: {
+        workflow_content: `on:\n  push:\n    branches:\n      pull_request: false\njobs:\n  build:\n    runs-on: ubuntu-24.04\n    steps: []\n`,
+      },
+    });
+    const nestedEventText = (nestedEventResult.content as Array<{ type: string; text: string }>)[0].text;
+    assert.doesNotMatch(nestedEventText, /Workflow triggers on both push and pull_request events\./);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
 test('analyze_workflow_config ignores env-like lines inside block scalar content', async () => {
   const server = createMcpServer();
   const client = new Client({ name: 'test-client', version: '1.0.0' });

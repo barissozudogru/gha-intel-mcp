@@ -248,6 +248,12 @@ export function fmtSeconds(s: number): string {
   if (!Number.isFinite(s) || s < 0) return '0.0s';
   const seconds = s.toFixed(1);
   if (Number(seconds) < 60) return `${seconds}s`;
+  if (s > Number.MAX_SAFE_INTEGER) {
+    const totalSec = BigInt(Math.round(s));
+    const m = totalSec / 60n;
+    const rem = String(totalSec % 60n).padStart(2, '0');
+    return `${m}m ${rem}s`;
+  }
   const totalSec = Math.round(s);
   const m = Math.floor(totalSec / 60);
   const rem = String(totalSec % 60).padStart(2, '0');

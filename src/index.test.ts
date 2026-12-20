@@ -30,6 +30,12 @@ test('fmtSeconds renders non-finite durations as zero', () => {
   assert.equal(fmtSeconds(Number.NEGATIVE_INFINITY), '0.0s');
 });
 
+test('fmtSeconds formats very large finite durations without decimal minutes', () => {
+  const totalSeconds = BigInt(Math.round(Number.MAX_VALUE));
+  const expected = `${totalSeconds / 60n}m ${String(totalSeconds % 60n).padStart(2, '0')}s`;
+  assert.equal(fmtSeconds(Number.MAX_VALUE), expected);
+});
+
 test('fmtSeconds clamps negative durations to zero', () => {
   assert.equal(fmtSeconds(-0.5), '0.0s');
 });

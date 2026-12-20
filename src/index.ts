@@ -603,12 +603,9 @@ function stripYamlBlockScalarContent(lines: string[]): string[] {
   });
 }
 
-function getInlineFlowTriggerValue(line: string, trigger: 'push' | 'pull_request'): string | null {
-  const uncommented = stripYamlComment(line).trim();
-  const onMapping = uncommented.match(/^['"]?on['"]?\s*:\s*\{/);
-  if (!onMapping) return null;
-
-  const contentStart = onMapping[0].length;
+function flowEntries(uncommented: string): string[] {
+  if (!uncommented.startsWith('{')) return [];
+  const contentStart = 1;
   let depth = 1;
   let quote: 'single' | 'double' | null = null;
   let entryStart = contentStart;
@@ -641,6 +638,51 @@ function getInlineFlowTriggerValue(line: string, trigger: 'push' | 'pull_request
     }
   }
 
+  return entries;
+}
+
+function hasJobTimeoutSetting(lines: string[], rootIndent: number): boolean {
+  const timeout = (field: string) => {
+    const setting = field.trim().match(/^(["']?)timeout-minutes\1\s*:\s*(.+)$/);
+    return !!setting && !/^(["']?)0\1$/.test(setting[2].trim());
+  };
+  const inlineJob = (entry: string) => {
+    const job = entry.trim().match(/^(["']?)[\w-]+\1\s*:\s*(\{.*\})$/);
+    return !!job && flowEntries(job[2]).some(timeout);
+  };
+
+  let inJobs = false;
+  let jobIndent: number | undefined;
+  let fieldIndent: number | undefined;
+  for (const line of lines) {
+    const text = line.trim();
+    if (!text) continue;
+    const indent = line.length - line.trimStart().length;
+    if (indent === rootIndent) {
+      const jobs = text.match(/^(["']?)jobs\1\s*:\s*(.*)$/);
+      inJobs = !!jobs;
+      if (jobs && flowEntries(jobs[2]).some(inlineJob)) return true;
+      continue;
+    }
+    if (!inJobs || indent < rootIndent) continue;
+    jobIndent ??= indent;
+    if (indent === jobIndent) {
+      fieldIndent = undefined;
+      if (inlineJob(text)) return true;
+    } else if (indent > jobIndent) {
+      fieldIndent ??= indent;
+      if (indent === fieldIndent && timeout(text)) return true;
+    }
+  }
+  return false;
+}
+
+function getInlineFlowTriggerValue(line: string, trigger: 'push' | 'pull_request'): string | null {
+  const uncommented = stripYamlComment(line).trim();
+  const onMapping = uncommented.match(/^['"]?on['"]?\s*:\s*\{/);
+  if (!onMapping) return null;
+
+  const entries = flowEntries(uncommented.slice(onMapping[0].length - 1));
   for (const entry of entries) {
     const match = entry.trim().match(/^(["']?)([\w-]+)\1\s*:\s*(.*)$/);
     if (match?.[2] === trigger) return match[3].trim();
@@ -949,7 +991,7 @@ server.registerTool(
       }
 
       // --- Timeout ---
-      const hasJobTimeout = /(?:^|[\r\n][ \t]*|[,{][ \t]*)["']?timeout-minutes["']?\s*:(?!\s*["']?0["']?(?=\s*(?:#.*)?(?:$|[,}\r\n])))/gm.test(analysisContent);
+      const hasJobTimeout = hasJobTimeoutSetting(analysisContent.split('\n'), rootIndent);
       if (!hasJobTimeout) {
         findings.push({
           severity: 'warning',

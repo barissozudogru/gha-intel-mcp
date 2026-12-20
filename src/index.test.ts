@@ -2695,7 +2695,26 @@ jobs: {build: {runs-on: ubuntu-24.04, timeout-minutes: 5, steps: []}}
 `,
         expected: /timeout-minutes is configured on at least one job\./,
       },
+      {
+        content: `
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo hello
+        timeout-minutes: 5
+`,
+        expected: /No timeout-minutes is set on any job\./,
+      },
     ];
+    const stepOnly = workflows[workflows.length - 1];
+    const inline = stepOnly.content.replace(
+      /steps:\n\s+- run: (.+)\n\s+timeout-minutes: (\d+)/,
+      'steps: [{run: $1, timeout-minutes: $2}]',
+    );
+    assert.notEqual(inline, stepOnly.content);
+    workflows.push({ content: inline, expected: stepOnly.expected });
 
     for (const workflow of workflows) {
       const result = await client.callTool({
@@ -2717,15 +2736,17 @@ test('analyze_workflow_config does not accept a zero job timeout', async () => {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
   try {
-    const result = await client.callTool({
-      name: 'analyze_workflow_config',
-      arguments: {
-        workflow_content: `on: push\njobs:\n  build:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 0\n    steps: []\n`,
-      },
-    });
-    const text = (result.content as Array<{ type: string; text: string }>)[0].text;
-    assert.match(text, /No timeout-minutes is set on any job\./);
-    assert.doesNotMatch(text, /timeout-minutes is configured on at least one job\./);
+    for (const setting of ['0', '0 # disabled']) {
+      const result = await client.callTool({
+        name: 'analyze_workflow_config',
+        arguments: {
+          workflow_content: `on: push\njobs:\n  build:\n    runs-on: ubuntu-24.04\n    timeout-minutes: ${setting}\n    steps: []\n`,
+        },
+      });
+      const text = (result.content as Array<{ type: string; text: string }>)[0].text;
+      assert.match(text, /No timeout-minutes is set on any job\./);
+      assert.doesNotMatch(text, /timeout-minutes is configured on at least one job\./);
+    }
   } finally {
     await client.close();
     await server.close();

@@ -199,7 +199,7 @@ export function durationSeconds(start: string | null, end: string | null): numbe
 
 export function percentile(sorted: number[], p: number): number {
   const finiteValues = sorted.filter(Number.isFinite).sort((a, b) => a - b);
-  if (finiteValues.length === 0 || !Number.isFinite(p)) return 0;
+  if (finiteValues.length === 0 || !Number.isFinite(p) || p < 0 || p > 100) return 0;
   const idx = Math.ceil((p / 100) * finiteValues.length) - 1;
   return finiteValues[Math.max(0, Math.min(idx, finiteValues.length - 1))];
 }
@@ -248,6 +248,12 @@ export function fmtSeconds(s: number): string {
   if (!Number.isFinite(s) || s < 0) return '0.0s';
   const seconds = s.toFixed(1);
   if (Number(seconds) < 60) return `${seconds}s`;
+  if (s > Number.MAX_SAFE_INTEGER) {
+    const totalSec = BigInt(Math.round(s));
+    const m = totalSec / 60n;
+    const rem = String(totalSec % 60n).padStart(2, '0');
+    return `${m}m ${rem}s`;
+  }
   const totalSec = Math.round(s);
   const m = Math.floor(totalSec / 60);
   const rem = String(totalSec % 60).padStart(2, '0');
@@ -597,11 +603,101 @@ function stripYamlBlockScalarContent(lines: string[]): string[] {
   });
 }
 
+function getInlineFlowTriggerValue(line: string, trigger: 'push' | 'pull_request'): string | null {
+  const uncommented = stripYamlComment(line).trim();
+  const onMapping = uncommented.match(/^['"]?on['"]?\s*:\s*\{/);
+  if (!onMapping) return null;
+
+  const contentStart = onMapping[0].length;
+  let depth = 1;
+  let quote: 'single' | 'double' | null = null;
+  let entryStart = contentStart;
+  const entries: string[] = [];
+
+  for (let index = contentStart; index < uncommented.length; index += 1) {
+    const character = uncommented[index];
+    if (quote === 'single') {
+      if (character === "'" && uncommented[index + 1] === "'") index += 1;
+      else if (character === "'") quote = null;
+      continue;
+    }
+    if (quote === 'double') {
+      if (character === '\\') index += 1;
+      else if (character === '"') quote = null;
+      continue;
+    }
+    if (character === "'") quote = 'single';
+    else if (character === '"') quote = 'double';
+    else if (character === '{' || character === '[') depth += 1;
+    else if (character === '}' || character === ']') {
+      depth -= 1;
+      if (depth === 0) {
+        entries.push(uncommented.slice(entryStart, index));
+        break;
+      }
+    } else if (character === ',' && depth === 1) {
+      entries.push(uncommented.slice(entryStart, index));
+      entryStart = index + 1;
+    }
+  }
+
+  for (const entry of entries) {
+    const match = entry.trim().match(/^(["']?)([\w-]+)\1\s*:\s*(.*)$/);
+    if (match?.[2] === trigger) return match[3].trim();
+  }
+  return null;
+}
+
+function hasWorkflowTrigger(lines: string[], trigger: 'push' | 'pull_request', rootIndent: number): boolean {
+  const namesTrigger = (name: string) => name.trim().replace(/^(["'])(.*)\1$/, '$2') === trigger;
+  let readingEvents = false;
+  let eventIndent: number | undefined;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const indent = line.length - line.trimStart().length;
+    if (!readingEvents) {
+      if (indent !== rootIndent) continue;
+      const on = trimmed.match(/^(["']?)on\1\s*:\s*(.*)$/);
+      if (!on) continue;
+      const value = on[2].trim();
+      if (value.startsWith('{')) return getInlineFlowTriggerValue(trimmed, trigger) !== null;
+      if (value.startsWith('[') && value.endsWith(']')) {
+        return value.slice(1, -1).split(',').some(namesTrigger);
+      }
+      if (value) return namesTrigger(value);
+      readingEvents = true;
+      continue;
+    }
+    if (indent <= rootIndent && !trimmed.startsWith('- ')) break;
+    eventIndent ??= indent;
+    if (indent !== eventIndent) continue;
+    if (trimmed.startsWith('- ')) {
+      if (namesTrigger(trimmed.slice(2))) return true;
+    } else {
+      const key = trimmed.match(/^(["']?)([\w-]+)\1\s*:/);
+      if (key?.[2] === trigger) return true;
+    }
+  }
+  return false;
+}
+
 function hasNestedTriggerFilter(
   lines: string[],
   trigger: 'push' | 'pull_request',
   rootIndent = 0,
 ): boolean {
+  const inlineTrigger = lines.find((line) => {
+    const uncommented = stripYamlComment(line);
+    const indent = uncommented.length - uncommented.trimStart().length;
+    return indent === rootIndent && getInlineFlowTriggerValue(line, trigger) !== null;
+  });
+  if (inlineTrigger) {
+    const value = getInlineFlowTriggerValue(inlineTrigger, trigger) ?? '';
+    return /^\{/.test(value) && /(?:^|[,\{])\s*["']?(?:paths|paths-ignore)["']?\s*:/.test(value);
+  }
+
   let onIndent: number | null = null;
   let triggerIndent: number | null = null;
 
@@ -636,66 +732,6 @@ function hasNestedTriggerFilter(
   return false;
 }
 
-function hasRootTrigger(lines: string[], trigger: 'push' | 'pull_request', rootIndent: number): boolean {
-  let onIndent: number | null = null;
-  let childIndent: number | null = null;
-
-  for (const line of lines) {
-    const uncommented = stripYamlComment(line);
-    if (uncommented.trim() === '') continue;
-    const indent = uncommented.length - uncommented.trimStart().length;
-    const trimmed = uncommented.trim();
-
-    if (onIndent === null) {
-      if (indent !== rootIndent) continue;
-      const onMatch = trimmed.match(/^["']?on["']?\s*:(.*)$/);
-      if (!onMatch) continue;
-      onIndent = indent;
-      const inline = onMatch[1].trim();
-      if (inline.startsWith('{')) {
-        const entries: string[] = [];
-        let entry = '';
-        let depth = 0;
-        let quote = '';
-        for (const char of inline.slice(1)) {
-          if (quote) {
-            entry += char;
-            if (char === quote) quote = '';
-          } else if (char === '"' || char === "'") {
-            quote = char;
-            entry += char;
-          } else if (char === '{' || char === '[') {
-            depth++;
-            entry += char;
-          } else if (char === '}' || char === ']') {
-            if (depth === 0) {
-              entries.push(entry);
-              break;
-            }
-            depth--;
-            entry += char;
-          } else if (char === ',' && depth === 0) {
-            entries.push(entry);
-            entry = '';
-          } else {
-            entry += char;
-          }
-        }
-        if (entries.some((value) => new RegExp(`^\\s*["']?${trigger}["']?\\s*:`).test(value))) return true;
-      } else if (new RegExp(`(?:^|[\\s,\\[])["']?${trigger}["']?(?=$|[\\s,\\]])`).test(inline)) {
-        return true;
-      }
-      continue;
-    }
-
-    if (indent <= onIndent) break;
-    if (childIndent === null) childIndent = indent;
-    if (indent === childIndent && new RegExp(`^["']?${trigger}["']?\\s*:`).test(trimmed)) return true;
-  }
-
-  return false;
-}
-
 server.registerTool(
   'analyze_workflow_config',
   {
@@ -723,7 +759,7 @@ server.registerTool(
       const hasWorkflowKey = (key: string) =>
         contentLines.some((line) => {
           if (line.length - line.trimStart().length !== rootIndent) return false;
-          return new RegExp(`^["']?${key}["']?\\s*:`, 'i').test(line.trim());
+          return new RegExp(`^["']?${key}["']?\\s*:`).test(line.trim());
         });
       if (!hasWorkflowKey('on') && !hasWorkflowKey('jobs')) {
         return {
@@ -759,6 +795,7 @@ server.registerTool(
       const hasSetupGo = hasPattern(/(?:^|[\s"'[\],])actions\/setup-go(?:@|\/)/i);
 
       const hasNpmInstall = hasDependencyPattern(/(?<![\w-])npm\s+(?:ci|install)(?=$|[\s;&|])/);
+      const hasPnpmInstall = hasDependencyPattern(/(?<![\w-])pnpm\s+install(?=$|[\s;&|])/);
       const hasYarnInstall =
         hasDependencyPattern(/(?<![\w-])yarn\s+install(?=$|[\s;&|])/) ||
         hasDependencyPattern(/(?<![\w-])yarn\b(?!\s+(?:-v|--version|version|--help|help|install(?=$|[\s;&|_-])))(?=\s|$|[;&|])/);
@@ -766,7 +803,7 @@ server.registerTool(
       const hasCargoFetch = hasDependencyPattern(/(?<![\w-])cargo\s+(?:build|test|fetch)(?=$|[\s;&|])/);
       const hasMavenInstall = hasDependencyPattern(/(?<![\w-])mvn\s+(?:install|package|test)(?=$|[\s;&|])/);
       const hasDependencyInstall =
-        hasNpmInstall || hasYarnInstall || hasPipInstall || hasCargoFetch || hasMavenInstall;
+        hasNpmInstall || hasPnpmInstall || hasYarnInstall || hasPipInstall || hasCargoFetch || hasMavenInstall;
       const hasCaching =
         hasActionsCache ||
         hasSetupNodeCache ||
@@ -886,9 +923,10 @@ server.registerTool(
       }
 
       // --- Checkout depth ---
+      const hasCheckout = hasPattern(/(?:^|[\s"'])actions\/checkout(?:@|\/)/);
       const hasShallowClone = hasPattern(/(?<![\w.-])fetch-depth:\s*['"]?0*[1-9]\d*['"]?(?=\s|$|[,}])/);
       const hasFullClone = hasPattern(/(?<![\w.-])fetch-depth:\s*['"]?0+['"]?(?=\s|$|[,}])/);
-      if (hasFullClone) {
+      if (hasCheckout && hasFullClone) {
         findings.push({
           severity: 'info',
           category: 'checkout',
@@ -896,13 +934,13 @@ server.registerTool(
           recommendation:
             'Full history is expensive on large repos. Only use it when git history is needed (e.g. semantic-release, conventional commits). Default (fetch-depth: 1) is faster.',
         });
-      } else if (!hasShallowClone) {
+      } else if (hasCheckout && !hasShallowClone) {
         findings.push({
           severity: 'good',
           category: 'checkout',
           message: 'Shallow clone (default fetch-depth: 1) is used, minimising checkout time.',
         });
-      } else {
+      } else if (hasCheckout) {
         findings.push({
           severity: 'good',
           category: 'checkout',
@@ -911,7 +949,7 @@ server.registerTool(
       }
 
       // --- Timeout ---
-      const hasJobTimeout = hasPattern(/(?:^|[\r\n][ \t]*|[,{][ \t]*)["']?timeout-minutes["']?\s*:/m);
+      const hasJobTimeout = /(?:^|[\r\n][ \t]*|[,{][ \t]*)["']?timeout-minutes["']?\s*:(?!\s*["']?0["']?(?=\s*(?:#.*)?(?:$|[,}\r\n])))/gm.test(analysisContent);
       if (!hasJobTimeout) {
         findings.push({
           severity: 'warning',
@@ -963,11 +1001,9 @@ server.registerTool(
       }
 
       // --- Workflow triggers ---
-      const rootIndentPrefix = `[ \\t]{${rootIndent}}`;
-      const hasPushTrigger =
-        hasPattern(new RegExp(`^${rootIndentPrefix}["']?on["']?:\\s*\\n\\s+["']?push["']?:`, 'm')) ||
-        hasPattern(new RegExp(`^${rootIndentPrefix}["']?on["']?\\s*:\\s+["']?push["']?`, 'm'));
-      const hasPullRequestTrigger = hasRootTrigger(lines, 'pull_request', rootIndent);
+      const triggerLines = analysisContent.split('\n');
+      const hasPushTrigger = hasWorkflowTrigger(triggerLines, 'push', rootIndent);
+      const hasPullRequestTrigger = hasWorkflowTrigger(triggerLines, 'pull_request', rootIndent);
       const hasPushPathFilter = hasNestedTriggerFilter(lines, 'push', rootIndent);
 
       if (hasPushTrigger && !hasPushPathFilter) {

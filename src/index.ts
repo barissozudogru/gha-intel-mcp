@@ -603,11 +603,74 @@ function stripYamlBlockScalarContent(lines: string[]): string[] {
   });
 }
 
+function getInlineFlowTriggerValue(line: string, trigger: 'push' | 'pull_request'): string | null {
+  const uncommented = stripYamlComment(line).trim();
+  const onMapping = uncommented.match(/^['"]?on['"]?\s*:\s*\{/);
+  if (!onMapping) return null;
+
+  const contentStart = onMapping[0].length;
+  let depth = 1;
+  let quote: 'single' | 'double' | null = null;
+  let entryStart = contentStart;
+  const entries: string[] = [];
+
+  for (let index = contentStart; index < uncommented.length; index += 1) {
+    const character = uncommented[index];
+    if (quote === 'single') {
+      if (character === "'" && uncommented[index + 1] === "'") index += 1;
+      else if (character === "'") quote = null;
+      continue;
+    }
+    if (quote === 'double') {
+      if (character === '\\') index += 1;
+      else if (character === '"') quote = null;
+      continue;
+    }
+    if (character === "'") quote = 'single';
+    else if (character === '"') quote = 'double';
+    else if (character === '{') depth += 1;
+    else if (character === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        entries.push(uncommented.slice(entryStart, index));
+        break;
+      }
+    } else if (character === ',' && depth === 1) {
+      entries.push(uncommented.slice(entryStart, index));
+      entryStart = index + 1;
+    }
+  }
+
+  for (const entry of entries) {
+    const match = entry.trim().match(/^(["']?)([\w-]+)\1\s*:\s*(.*)$/);
+    if (match?.[2] === trigger) return match[3].trim();
+  }
+  return null;
+}
+
+function hasInlineFlowTrigger(lines: string[], trigger: 'push' | 'pull_request', rootIndent: number): boolean {
+  return lines.some((line) => {
+    const uncommented = stripYamlComment(line);
+    const indent = uncommented.length - uncommented.trimStart().length;
+    return indent === rootIndent && getInlineFlowTriggerValue(line, trigger) !== null;
+  });
+}
+
 function hasNestedTriggerFilter(
   lines: string[],
   trigger: 'push' | 'pull_request',
   rootIndent = 0,
 ): boolean {
+  const inlineTrigger = lines.find((line) => {
+    const uncommented = stripYamlComment(line);
+    const indent = uncommented.length - uncommented.trimStart().length;
+    return indent === rootIndent && getInlineFlowTriggerValue(line, trigger) !== null;
+  });
+  if (inlineTrigger) {
+    const value = getInlineFlowTriggerValue(inlineTrigger, trigger) ?? '';
+    return /^\{/.test(value) && /(?:^|[,\{])\s*["']?(?:paths|paths-ignore)["']?\s*:/.test(value);
+  }
+
   let onIndent: number | null = null;
   let triggerIndent: number | null = null;
 
@@ -914,7 +977,8 @@ server.registerTool(
       const rootIndentPrefix = `[ \\t]{${rootIndent}}`;
       const hasPushTrigger =
         hasPattern(new RegExp(`^${rootIndentPrefix}["']?on["']?:\\s*\\n\\s+["']?push["']?:`, 'm')) ||
-        hasPattern(new RegExp(`^${rootIndentPrefix}["']?on["']?\\s*:\\s+["']?push["']?`, 'm'));
+        hasPattern(new RegExp(`^${rootIndentPrefix}["']?on["']?\\s*:\\s+["']?push["']?`, 'm')) ||
+        hasInlineFlowTrigger(lines, 'push', rootIndent);
       const hasPullRequestTrigger = hasPattern(/pull_request:/);
       const hasPushPathFilter = hasNestedTriggerFilter(lines, 'push', rootIndent);
 

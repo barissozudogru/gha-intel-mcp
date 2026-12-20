@@ -628,8 +628,8 @@ function getInlineFlowTriggerValue(line: string, trigger: 'push' | 'pull_request
     }
     if (character === "'") quote = 'single';
     else if (character === '"') quote = 'double';
-    else if (character === '{') depth += 1;
-    else if (character === '}') {
+    else if (character === '{' || character === '[') depth += 1;
+    else if (character === '}' || character === ']') {
       depth -= 1;
       if (depth === 0) {
         entries.push(uncommented.slice(entryStart, index));
@@ -648,12 +648,39 @@ function getInlineFlowTriggerValue(line: string, trigger: 'push' | 'pull_request
   return null;
 }
 
-function hasInlineFlowTrigger(lines: string[], trigger: 'push' | 'pull_request', rootIndent: number): boolean {
-  return lines.some((line) => {
-    const uncommented = stripYamlComment(line);
-    const indent = uncommented.length - uncommented.trimStart().length;
-    return indent === rootIndent && getInlineFlowTriggerValue(line, trigger) !== null;
-  });
+function hasWorkflowTrigger(lines: string[], trigger: 'push' | 'pull_request', rootIndent: number): boolean {
+  const namesTrigger = (name: string) => name.trim().replace(/^(["'])(.*)\1$/, '$2') === trigger;
+  let readingEvents = false;
+  let eventIndent: number | undefined;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const indent = line.length - line.trimStart().length;
+    if (!readingEvents) {
+      if (indent !== rootIndent) continue;
+      const on = trimmed.match(/^(["']?)on\1\s*:\s*(.*)$/);
+      if (!on) continue;
+      const value = on[2].trim();
+      if (value.startsWith('{')) return getInlineFlowTriggerValue(trimmed, trigger) !== null;
+      if (value.startsWith('[') && value.endsWith(']')) {
+        return value.slice(1, -1).split(',').some(namesTrigger);
+      }
+      if (value) return namesTrigger(value);
+      readingEvents = true;
+      continue;
+    }
+    if (indent <= rootIndent && !trimmed.startsWith('- ')) break;
+    eventIndent ??= indent;
+    if (indent !== eventIndent) continue;
+    if (trimmed.startsWith('- ')) {
+      if (namesTrigger(trimmed.slice(2))) return true;
+    } else {
+      const key = trimmed.match(/^(["']?)([\w-]+)\1\s*:/);
+      if (key?.[2] === trigger) return true;
+    }
+  }
+  return false;
 }
 
 function hasNestedTriggerFilter(
@@ -974,12 +1001,9 @@ server.registerTool(
       }
 
       // --- Workflow triggers ---
-      const rootIndentPrefix = `[ \\t]{${rootIndent}}`;
-      const hasPushTrigger =
-        hasPattern(new RegExp(`^${rootIndentPrefix}["']?on["']?:\\s*\\n\\s+["']?push["']?:`, 'm')) ||
-        hasPattern(new RegExp(`^${rootIndentPrefix}["']?on["']?\\s*:\\s+["']?push["']?`, 'm')) ||
-        hasInlineFlowTrigger(lines, 'push', rootIndent);
-      const hasPullRequestTrigger = hasPattern(/pull_request:/);
+      const triggerLines = analysisContent.split('\n');
+      const hasPushTrigger = hasWorkflowTrigger(triggerLines, 'push', rootIndent);
+      const hasPullRequestTrigger = hasWorkflowTrigger(triggerLines, 'pull_request', rootIndent);
       const hasPushPathFilter = hasNestedTriggerFilter(lines, 'push', rootIndent);
 
       if (hasPushTrigger && !hasPushPathFilter) {

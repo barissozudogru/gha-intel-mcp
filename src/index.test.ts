@@ -3384,10 +3384,9 @@ test('analyze_workflow_config recognizes inline flow mapping push triggers', asy
     };
 
     assert.match(await analyze('{push: {branches: [main]}}'), /Push trigger has no paths filter\./);
-    assert.match(
-      await analyze('{pull_request: {branches: [main]}, push: {branches: [main]}}'),
-      /Push trigger has no paths filter\./
-    );
+    const both = await analyze('{pull_request: {branches: [main]}, push: {branches: [main]}}');
+    assert.match(both, /Push trigger has no paths filter\./);
+    assert.match(both, /Workflow triggers on both push and pull_request events\./);
     assert.doesNotMatch(
       await analyze('{pull_request: {branches: [main]}, push: {paths: [src/**]}}'),
       /Push trigger has no paths filter\./
@@ -3558,6 +3557,42 @@ jobs:
         assert.doesNotMatch(text, /Push trigger has no paths filter\./, workflow.content);
       }
     }
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
+test('analyze_workflow_config ignores pull_request keys outside root triggers', async () => {
+  const server = createMcpServer();
+  const client = new Client({ name: 'test-client', version: '1.0.0' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  try {
+    const result = await client.callTool({
+      name: 'analyze_workflow_config',
+      arguments: { workflow_content: `on: push\njobs:\n  build:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: example/action@v1\n        with:\n          pull_request: false\n` },
+    });
+    const text = (result.content as Array<{ type: string; text: string }>)[0].text;
+    assert.doesNotMatch(text, /Workflow triggers on both push and pull_request events\./);
+
+    const nestedEventResult = await client.callTool({
+      name: 'analyze_workflow_config',
+      arguments: {
+        workflow_content: `on:\n  push:\n    branches:\n      pull_request: false\njobs:\n  build:\n    runs-on: ubuntu-24.04\n    steps: []\n`,
+      },
+    });
+    const nestedEventText = (nestedEventResult.content as Array<{ type: string; text: string }>)[0].text;
+    assert.doesNotMatch(nestedEventText, /Workflow triggers on both push and pull_request events\./);
+
+    const { readFileSync } = await import('node:fs');
+    const projectWorkflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+    const positive = await client.callTool({
+      name: 'analyze_workflow_config',
+      arguments: { workflow_content: projectWorkflow },
+    });
+    const report = (positive.content as Array<{ type: string; text: string }>)[0].text;
+    assert.match(report, /Workflow triggers on both push and pull_request events\./);
   } finally {
     await client.close();
     await server.close();

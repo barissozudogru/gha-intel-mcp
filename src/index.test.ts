@@ -3186,6 +3186,28 @@ steps: []
   }
 });
 
+test('analyze_workflow_config rejects case-mismatched root workflow keys', async () => {
+  const server = createMcpServer();
+  const client = new Client({ name: 'test-client', version: '1.0.0' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  try {
+    const result = await client.callTool({
+      name: 'analyze_workflow_config',
+      arguments: { workflow_content: 'ON: push\n' },
+    });
+    assert.equal(result.isError, true);
+    assert.match(
+      (result.content as Array<{ type: string; text: string }>)[0].text,
+      /does not appear to be a GitHub Actions workflow/
+    );
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
 test('analyze_workflow_config accepts uniformly indented root mappings', async () => {
   const server = createMcpServer();
   const client = new Client({ name: 'test-client', version: '1.0.0' });

@@ -669,7 +669,7 @@ server.registerTool(
       const hasWorkflowKey = (key: string) =>
         contentLines.some((line) => {
           if (line.length - line.trimStart().length !== rootIndent) return false;
-          return new RegExp(`^["']?${key}["']?\\s*:`, 'i').test(line.trim());
+          return new RegExp(`^["']?${key}["']?\\s*:`).test(line.trim());
         });
       if (!hasWorkflowKey('on') && !hasWorkflowKey('jobs')) {
         return {

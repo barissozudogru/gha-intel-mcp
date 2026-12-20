@@ -3754,6 +3754,53 @@ jobs:
   }
 });
 
+test('analyze_workflow_config does not treat unrelated type=gha values as Docker caching', async () => {
+  const server = createMcpServer();
+  const client = new Client({ name: 'test-client', version: '1.0.0' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  try {
+    const workflow = `
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: example/cache-action@v1
+        with:
+          backend: type=gha
+      - run: docker build -t app .
+`;
+    const analyze = async (workflow_content: string) => {
+      const result = await client.callTool({
+        name: 'analyze_workflow_config',
+        arguments: { workflow_content },
+      });
+      return (result.content as Array<{ type: string; text: string }>)[0].text;
+    };
+    assert.match(await analyze(workflow), /Docker build detected but no layer caching is configured\./);
+    const cached = workflow.replace(
+      'run: docker build -t app .',
+      ['run: |', '          docker build \\', '            --cache-from type=gha -t app .'].join('\n'),
+    );
+    assert.match(await analyze(cached), /Docker layer caching is configured\./);
+    const printed = workflow.replace('run: docker build -t app .', 'run: echo "docker build --cache-from type=gha"');
+    assert.doesNotMatch(await analyze(printed), /Docker (?:layer caching is configured|build detected)/);
+    const quoted = workflow.replace('run: docker build -t app .', 'run: "docker build --cache-from type=gha ."');
+    assert.match(await analyze(quoted), /Docker layer caching is configured\./);
+    const commented = cached.replace('--cache-from type=gha -t app .', '-t app . # --cache-from type=gha');
+    assert.match(await analyze(commented), /Docker build detected but no layer caching is configured\./);
+    const inline = workflow.replace('-t app .', '-t app . # --cache-from type=gha');
+    for (const content of [inline, inline.replace(/run: (.*)/, 'run: "$1"')]) {
+      assert.match(await analyze(content), /Docker build detected but no layer caching is configured\./);
+    }
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
 test('analyze_workflow_config does not mistake a prefixed Docker cache key for layer caching', async () => {
   const server = createMcpServer();
   const client = new Client({ name: 'test-client', version: '1.0.0' });

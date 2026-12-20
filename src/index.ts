@@ -677,6 +677,108 @@ function hasJobTimeoutSetting(lines: string[], rootIndent: number): boolean {
   return false;
 }
 
+function shellCommands(script: string): string[][] {
+  // Inspect literal command words only. Never expand or execute workflow text.
+  const commands: string[][] = [];
+  let words: string[] = [];
+  let quote = '';
+  let word = '';
+  let started = false;
+  const finishWord = () => {
+    if (started) words.push(word);
+    word = '';
+    started = false;
+  };
+  for (let i = 0; i < script.length; i++) {
+    const ch = script[i];
+    if (ch === '\\' && quote !== "'" && i + 1 < script.length) {
+      const next = script[++i];
+      if (next !== '\n') {
+        word += next;
+        started = true;
+      }
+    } else if (quote) {
+      if (ch === quote) quote = '';
+      else word += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      started = true;
+    } else if (ch === '#' && !started) {
+      while (i + 1 < script.length && script[i + 1] !== '\n') i++;
+    } else if (/[;&|\n]/.test(ch)) {
+      finishWord();
+      if (words.length) commands.push(words);
+      words = [];
+    } else if (/\s/.test(ch)) {
+      finishWord();
+    } else {
+      word += ch;
+      started = true;
+    }
+  }
+  finishWord();
+  if (words.length) commands.push(words);
+  return commands;
+}
+
+function dockerBuildFlags(words: string[]): string[] | null {
+  let i = 0;
+  while (i < words.length && (/^[\w_]+=/.test(words[i]) ||
+      ['env', 'sudo', 'exec', 'command', 'time', 'then', 'if', 'do'].includes(words[i]))) i++;
+  if (!/(?:^|\/)docker$/.test(words[i] ?? '')) return null;
+  i++;
+  if (words[i] === 'buildx' || words[i] === 'image') i++;
+  return words[i] === 'build' ? words.slice(i + 1) : null;
+}
+
+function dockerBuildUsage(lines: string[]): { build: boolean; cache: boolean } {
+  const visible = stripYamlBlockScalarContent(lines);
+  let build = false;
+  let cache = false;
+  let dockerStep: number | undefined;
+
+  for (let i = 0; i < visible.length; i++) {
+    const line = visible[i];
+    const text = line.trim();
+    if (!text) continue;
+    const indent = line.length - line.trimStart().length;
+    if (dockerStep !== undefined && indent <= dockerStep) dockerStep = undefined;
+    if (/^(?:-\s+)?["']?uses["']?\s*:\s*["']?docker\/build-push-action(?:@|\/)/.test(text)) {
+      build = true;
+      dockerStep = text.startsWith('-') ? indent : indent - 1;
+      continue;
+    }
+    if (dockerStep !== undefined && /(?:^|[,{])\s*["']?cache-(?:from|to)["']?\s*:/.test(text)) {
+      cache = true;
+    }
+
+    const run = text.match(/^(?:-\s+)?["']?run["']?\s*:\s*(.*)$/);
+    if (!run) continue;
+    let shell = run[1];
+    const fieldIndent = indent + (text.match(/^-\s+/)?.[0].length ?? 0);
+    const block = /^[|>]/.test(shell);
+    const folded = !block || shell.startsWith('>');
+    const body = block ? [] : [shell.replace(/^(["'])(.*)\1$/, '$2')];
+    while (i + 1 < lines.length) {
+      const next = lines[i + 1];
+      if (next.trim() && next.length - next.trimStart().length <= fieldIndent) break;
+      i++;
+      body.push(next.trim());
+    }
+    shell = body.join(folded ? ' ' : '\n');
+    for (const command of shellCommands(shell)) {
+      const flags = dockerBuildFlags(command);
+      if (!flags) continue;
+      build = true;
+      if (flags.some((arg, index) =>
+        /^--cache-(?:from|to)=.+/.test(arg) ||
+        (/^--cache-(?:from|to)$/.test(arg) && /^[^-]/.test(flags[index + 1] ?? ''))
+      )) cache = true;
+    }
+  }
+  return { build, cache };
+}
+
 function getInlineFlowTriggerValue(line: string, trigger: 'push' | 'pull_request'): string | null {
   const uncommented = stripYamlComment(line).trim();
   const onMapping = uncommented.match(/^['"]?on['"]?\s*:\s*\{/);
@@ -1083,10 +1185,7 @@ server.registerTool(
       }
 
       // --- Docker layer caching ---
-      const hasDockerBuild =
-        hasPattern(/(?<![\w-])docker\s+build/i) ||
-        hasPattern(/(?<![\w/-])docker\/build-push-action(?:@|\/)/);
-      const hasDockerCache = hasPattern(/(?<![\w-])cache-from\s*:/) || hasPattern(/type=gha/);
+      const { build: hasDockerBuild, cache: hasDockerCache } = dockerBuildUsage(lines);
       if (hasDockerBuild && !hasDockerCache) {
         findings.push({
           severity: 'warning',
